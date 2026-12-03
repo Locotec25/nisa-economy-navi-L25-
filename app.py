@@ -74,6 +74,53 @@ if not st.session_state.logged_in:
     # ログインしていない場合はここで処理を完全に停止（メイン画面を隠す）
     st.stop()
 
+import streamlit as st
+import pandas as pd
+
+# ==========================================
+# 作成者専用：GitHubアカウント認証＆管理者パネル
+# ==========================================
+ADMIN_EMAIL = st.secrets.get("ADMIN_GITHUB_EMAIL", "")
+
+# 画面の一番下（フッター）などに目立たないように管理者ログイン導線を配置
+with st.expander("🛠️ 作成者（管理者）メニュー"):
+    # 未ログインの場合
+    if not st.user.is_logged_in:
+        st.caption("アプリの作成者・管理者はこちらからGitHubアカウントで認証できます。")
+        if st.button("🐙 GitHubアカウントで作成者ログイン", use_container_width=True):
+            st.login("github")
+    
+    # GitHubでログイン済みの場合
+    else:
+        user_email = st.user.get("email", "")
+        user_name = st.user.get("name", "GitHubユーザー")
+        
+        # 本人確認（Secretsに登録した作成者のメールアドレスと一致するかチェック）
+        if user_email == ADMIN_EMAIL and ADMIN_EMAIL != "":
+            st.success(f"✅ 作成者認証済み：{user_name} ({user_email})")
+            
+            # --- ここから下に作成者だけが使える機能を配置 ---
+            st.subheader("📊 管理者専用：アクセス解析・メンテナンス")
+            
+            # 1. メンテナンスモード切替（セッション中やDB連携で制御）
+            maint_mode = st.toggle("AI解説機能を一時停止（メンテナンス表示にする）", value=False)
+            if maint_mode:
+                st.warning("現在、一般ユーザーにはメンテナンス中と表示されます。")
+            
+            # 2. アクセスログの表示（先ほどの access_logs を表示）
+            if "access_logs" in globals() and access_logs:
+                log_df = pd.DataFrame(access_logs)
+                st.dataframe(log_df.iloc[::-1], use_container_width=True, hide_index=True)
+            else:
+                st.info("現在のセッションに記録されたアクセスログはありません。")
+                
+        else:
+            # 作成者以外の他人がGitHubログインした場合のブロック処理
+            st.error("⛔ このGitHubアカウントには管理者権限がありません。")
+        
+        if st.button("ログアウト（GitHub認証解除）"):
+            st.logout()
+
 # ==========================================
 # 4. ログイン後のヘッダー（ログアウト＆管理者用アクセス解析）
 # ==========================================
