@@ -13,6 +13,110 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
+import streamlit as st
+import pandas as pd
+from datetime import datetime, timezone, timedelta
+
+# 日本時間（JST）の定義
+JST = timezone(timedelta(hours=9))
+
+# ==========================================
+# 1. ユーザー・パスワード設定（本番は st.secrets から読み込み）
+# ==========================================
+# Streamlit Cloud の Secrets に以下のように設定しておくと安全です：
+# [users]
+# admin = "admin_pass_999"
+# tanaka = "vietnam2026"
+# site_a = "genba1234"
+USERS = st.secrets.get("users", {
+    "admin": "admin1234",      # 管理者アカウント（アクセス解析が見られる）
+    "staff": "genba2026"       # 一般利用者アカウント（共有用パスワード）
+})
+
+# ==========================================
+# 2. アクセスログ保持用（サーバー稼働中の簡易メモリ保存）
+# ==========================================
+@st.cache_resource
+def get_access_logs():
+    return []  # サーバー再起動まで全ユーザーのアクセス履歴を保持
+
+access_logs = get_access_logs()
+
+def record_log(username: str, action: str):
+    now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+    access_logs.append({"日時(日本時間)": now_str, "ユーザーID": username, "操作内容": action})
+
+# ==========================================
+# 3. 簡易ログイン画面の制御
+# ==========================================
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+    st.session_state.username = ""
+
+if not st.session_state.logged_in:
+    st.title("🔒 関係者専用ログイン")
+    st.caption("このアプリは許可されたメンバーのみ利用できます。IDとパスワードを入力してください。")
+    
+    with st.container(border=True):
+        input_id = st.text_input("ユーザーID")
+        input_pw = st.text_input("パスワード", type="password")
+        
+        if st.button("ログインする", type="primary", use_container_width=True):
+            if input_id in USERS and USERS[input_id] == input_pw:
+                st.session_state.logged_in = True
+                st.session_state.username = input_id
+                record_log(input_id, "ログイン成功")
+                st.rerun()  # 画面を再読み込みしてメインアプリを表示
+            else:
+                record_log(input_id or "未入力", "ログイン失敗")
+                st.error("ユーザーIDまたはパスワードが正しくありません。")
+    
+    # ログインしていない場合はここで処理を完全に停止（メイン画面を隠す）
+    st.stop()
+
+# ==========================================
+# 4. ログイン後のヘッダー（ログアウト＆管理者用アクセス解析）
+# ==========================================
+col_user, col_logout = st.columns([3, 1])
+with col_user:
+    st.caption(f"👤 ログイン中: **{st.session_state.username}**")
+with col_logout:
+    if st.button("ログアウト", use_container_width=True):
+        record_log(st.session_state.username, "ログアウト")
+        st.session_state.logged_in = False
+        st.session_state.username = ""
+        st.rerun()
+
+# 管理者（admin）でログインした時だけ表示されるアクセス解析パネル
+if st.session_state.username == "admin":
+    with st.expander("📊 【管理者専用】アクセス解析・利用履歴を見る", expanded=False):
+        if access_logs:
+            log_df = pd.DataFrame(access_logs)
+            
+            # 集計サマリー
+            c1, c2 = st.columns(2)
+            c1.metric("総アクション数", f"{len(log_df)} 回")
+            c2.metric("アクティブユーザー数", f"{log_df['ユーザーID'].nunique()} 人")
+            
+            st.dataframe(log_df.iloc[::-1], use_container_width=True, hide_index=True)
+            
+            # CSVダウンロードボタン
+            csv_data = log_df.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="📥 アクセスログをCSVでダウンロード",
+                data=csv_data,
+                file_name="access_logs.csv",
+                mime="text/csv"
+            )
+        else:
+            st.info("まだアクセス履歴はありません。")
+
+# ------------------------------------------
+# ここから下に、これまでのメインアプリ（音声AIやNISA分析）のコードを配置します
+# ------------------------------------------
+# 解析ボタンが押された処理の中に1行追加するだけ
+record_log(st.session_state.username, f"音声解析実行（業種: {selected_domain}）")
+
 st.markdown("""
 <style>
     .block-container { padding-top: 1.5rem; padding-bottom: 3rem; padding-left: 1rem; padding-right: 1rem; }
@@ -233,3 +337,29 @@ with tab4:
 
 st.divider()
 st.caption("【免責事項】本アプリは金融・経済の仕組みを学ぶための解説・シミュレーションツールであり、特定の金融商品の売買・投資助言を行うものではありません。最終的な判断はご自身の責任で行ってください。")
+
+# Secrets に MAINTENANCE_MODE = "true" と書くだけで即座にメンテナンス表示に切り替わる
+is_maintenance = st.secrets.get("MAINTENANCE_MODE", "false").lower() == "true"
+
+if is_maintenance:
+    st.warning("🛠️ 現在、AI解説機能のシステムメンテナンスを実施しております。完了までしばらくお待ちください。")
+    st.stop()
+
+@st.cache_data(ttl=3600, show_spinner="最新ニュースの解説を生成中...")
+def get_cached_news_explanation(headlines_str: str, selected_funds_str: str):
+    # ここに Gemini API を呼び出す処理を書く
+    # 同じニュース・同じ銘柄の組み合わせなら、1時間はAPIを消費せず即座に結果を返す
+    ...
+
+models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]  # 優先順に並べる
+
+for model_name in models_to_try:
+    try:
+        response = client.models.generate_content(
+            model=model_name,
+            contents=user_prompt,
+            config=config
+        )
+        break  # 成功したらループを抜ける
+    except Exception:
+        continue  # 失敗したら次の予備モデルで自動再試行
