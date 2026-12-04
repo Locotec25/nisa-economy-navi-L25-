@@ -269,7 +269,7 @@ with tab1:
         models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
         for m_name in models_to_try:
             try:
-                res = client.models.generate_content(
+                res = client.models.generate_content
                     "model=m_name",
                     "contents=usr_prompt",
                 
