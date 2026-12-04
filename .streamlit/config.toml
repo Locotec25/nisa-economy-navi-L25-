@@ -18,3 +18,21 @@ cookie_secret = "ランダムな長い英数字の文字列を32文字以上入�
 client_id = "GitHubで取得したClient_ID"
 client_secret = "GitHubで取得したClient_Secret"
 server_metadata_url = "https://github.com"
+
+GEMINI_API_KEY = "AIzaSyあなたのAPIキー"
+
+# 作成者（管理者）のGitHubメールアドレス
+ADMIN_EMAIL = "creator@example.com"
+
+# 利用を許可するメンバーのGitHubメールアドレス一覧（全員に公開する場合は空でもOK）
+ALLOWED_EMAILS = ["creator@example.com", "staff1@example.com", "staff2@example.com"]
+
+# GitHub認証の必須設定
+[auth]
+redirect_uri = "https://streamlit.app"
+cookie_secret = "ここに32文字以上のランダムな英数字を入力してください"
+
+[auth.github]
+client_id = "GitHubのClient_ID"
+client_secret = "GitHubのClient_Secret"
+server_metadata_url = "https://github.com"
