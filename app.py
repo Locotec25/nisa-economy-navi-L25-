@@ -3,6 +3,7 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import feedparser
+import requests
 from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
@@ -30,7 +31,7 @@ st.markdown("""
 JST = timezone(timedelta(hours=9))
 
 # ==========================================
-# 1. Secrets読み込み（認証・APIキー設定）
+# 1. Secrets読み込み
 # ==========================================
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 ADMIN_ID = str(st.secrets.get("ADMIN_GITHUB_ID", "")).strip().lower()
@@ -38,7 +39,13 @@ ADMIN_EMAIL = str(st.secrets.get("ADMIN_EMAIL", "")).strip().lower()
 EMERGENCY_PASS = str(st.secrets.get("EMERGENCY_ADMIN_PASS", ""))
 ALLOWED_IDS = [str(x).strip().lower() for x in st.secrets.get("ALLOWED_GITHUB_IDS", [])]
 
-# サーバー稼働中の簡易アクセスログ＆メンテナンス状態保持
+# GitHub OAuth設定（[auth]と[auth.github]から読み込み）
+auth_cfg = st.secrets.get("auth", {})
+gh_cfg = auth_cfg.get("github", {})
+CLIENT_ID = gh_cfg.get("client_id", "")
+CLIENT_SECRET = gh_cfg.get("client_secret", "")
+REDIRECT_URI = auth_cfg.get("redirect_uri", "")
+
 @st.cache_resource
 def get_system_state():
     return {"logs": [], "maintenance": False}
@@ -49,69 +56,107 @@ def record_log(user_id: str, name: str, action: str):
     now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
     sys_state["logs"].append({"日時(JST)": now_str, "GitHub_ID": user_id, "表示名": name, "操作": action})
 
-if "emergency_admin" not in st.session_state:
-    st.session_state.emergency_admin = False
+if "gh_user" not in st.session_state:
+    st.session_state.gh_user = None
 
 # ==========================================
-# 2. 締め出し防止付き GitHub安全認証ゲート
+# 2. GitHub OAuth コールバック処理（認証後の戻り受け取り）
 # ==========================================
-is_logged_in_github = getattr(st.user, "is_logged_in", False)
+if "code" in st.query_params and st.session_state.gh_user is None:
+    code = st.query_params["code"]
+    try:
+        # 1. 認可コードをアクセストークンに交換
+        token_res = requests.post(
+            "https://github.com",
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": CLIENT_ID,
+                "client_secret": CLIENT_SECRET,
+                "code": code,
+                "redirect_uri": REDIRECT_URI,
+            },
+            timeout=10
+        ).json()
 
-if not is_logged_in_github and not st.session_state.emergency_admin:
+        access_token = token_res.get("access_token")
+        if access_token:
+            # 2. トークンを使ってGitHubユーザー情報を取得
+            user_res = requests.get(
+                "https://github.com",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=10
+            ).json()
+
+            st.session_state.gh_user = {
+                "id": str(user_res.get("login", "")).strip().lower(),
+                "email": str(user_res.get("email") or "").strip().lower(),
+                "name": user_res.get("name") or user_res.get("login") or "GitHubユーザー"
+            }
+            st.query_params.clear()
+            st.rerun()
+        else:
+            st.error(f"GitHub認証トークンの取得に失敗しました: {token_res.get('error_description', '')}")
+            st.query_params.clear()
+    except Exception as e:
+        st.error(f"GitHub通信エラー: {e}")
+        st.query_params.clear()
+
+# ==========================================
+# 3. 未ログイン時：GitHubログイン画面 ＋ 緊急パスコード
+# ==========================================
+if st.session_state.gh_user is None:
     st.title("🔐 NISA経済構造ナビ ログイン")
     st.caption("経済ニュースとNISA銘柄（通貨・国・企業・業種）のつながりを学ぶ解説専用ツール")
     
     with st.container(border=True):
         st.write("ご利用にはGitHubアカウントでのログインが必要です。")
-        if st.button("🐙 GitHubでログインする", type="primary", use_container_width=True):
-            st.login("github")
-    
-    # 作成者が絶対に締め出されないための緊急パスコード突破口
+        if CLIENT_ID and REDIRECT_URI:
+            auth_url = f"https://github.com{CLIENT_ID}&redirect_uri={REDIRECT_URI}&scope=read:user%20user:email"
+            st.link_button("🐙 GitHubでログインする", auth_url, type="primary", use_container_width=True)
+        else:
+            st.warning("Secrets の client_id または redirect_uri が未設定です。")
+
     with st.expander("🛠️ 作成者用：緊急ログイン（GitHub認証トラブル時）"):
         em_input = st.text_input("緊急パスコード", type="password")
         if st.button("管理者として緊急ログイン"):
             if EMERGENCY_PASS and em_input == EMERGENCY_PASS:
-                st.session_state.emergency_admin = True
+                st.session_state.gh_user = {
+                    "id": ADMIN_ID or "admin_emergency",
+                    "email": ADMIN_EMAIL,
+                    "name": "作成者（緊急モード）"
+                }
                 record_log(ADMIN_ID or "emergency_admin", "作成者(緊急)", "緊急パスコードログイン")
                 st.rerun()
             else:
                 st.error("パスコードが一致しません。")
     st.stop()
 
-# ログイン後のID・権限判定
-if st.session_state.emergency_admin:
-    current_id = ADMIN_ID or "admin_emergency"
-    current_email = ADMIN_EMAIL
-    display_name = "作成者（緊急モード）"
-    is_admin = True
-else:
-    raw_login = st.user.get("preferred_username") or st.user.get("login") or st.user.get("nickname") or ""
-    current_id = str(raw_login).strip().lower()
-    current_email = str(st.user.get("email", "")).strip().lower()
-    display_name = st.user.get("name") or current_id or "GitHubユーザー"
-    
-    # ユーザーID または メールアドレスのどちらかが一致すれば作成者（管理者）認定
-    is_admin = (
-        (ADMIN_ID != "" and current_id == ADMIN_ID) or
-        (ADMIN_EMAIL != "" and current_email == ADMIN_EMAIL)
-    )
+# ==========================================
+# 4. ログイン後の権限判定 ＆ ヘッダー
+# ==========================================
+current_id = st.session_state.gh_user["id"]
+current_email = st.session_state.gh_user["email"]
+display_name = st.session_state.gh_user["name"]
 
-# 一般ユーザーの許可リストチェック（作成者は無条件通過）
+is_admin = (
+    (ADMIN_ID != "" and current_id == ADMIN_ID) or
+    (ADMIN_EMAIL != "" and current_email == ADMIN_EMAIL) or
+    (display_name == "作成者（緊急モード）")
+)
+
 if not is_admin:
     if ALLOWED_IDS and (current_id not in ALLOWED_IDS):
         st.error("⛔ このGitHubアカウントには利用権限がありません。")
         st.info(f"認識されたあなたのGitHub ID: `{current_id}`\n\n管理者にこのIDを伝えて許可リストへ追加してもらってください。")
         if st.button("ログアウトして別アカウントで入り直す"):
-            st.logout()
+            st.session_state.gh_user = None
+            st.rerun()
         st.stop()
 
 if "login_logged" not in st.session_state:
     record_log(current_id, display_name, "ログイン成功")
     st.session_state.login_logged = True
 
-# ==========================================
-# 3. ヘッダー ＆ 作成者専用管理パネル
-# ==========================================
 col_h1, col_h2 = st.columns([3, 1])
 with col_h1:
     role_badge = "👑 作成者（管理者）" if is_admin else "👤 認証ユーザー"
@@ -119,12 +164,30 @@ with col_h1:
 with col_h2:
     if st.button("ログアウト", use_container_width=True):
         record_log(current_id, display_name, "ログアウト")
-        st.session_state.emergency_admin = False
+        st.session_state.gh_user = None
         st.session_state.pop("login_logged", None)
-        if is_logged_in_github:
-            st.logout()
-        else:
+        st.rerun()
+
+if is_admin:
+    with st.expander("🛠️ 【作成者専用】アクセス解析・メンテナンス管理", expanded=False):
+        st.success(f"作成者として認証中（認識ID: `{current_id}`）")
+        maint = st.toggle("AIニュース解説を一時停止（メンテナンス表示にする）", value=sys_state["maintenance"])
+        if maint != sys_state["maintenance"]:
+            sys_state["maintenance"] = maint
+            record_log(current_id, display_name, f"メンテナンスモード変更: {maint}")
             st.rerun()
+
+        st.markdown("**📊 アクセス解析ログ**")
+        if sys_state["logs"]:
+            df_logs = pd.DataFrame(sys_state["logs"])
+            c1, c2 = st.columns(2)
+            c1.metric("総アクション数", f"{len(df_logs)} 回")
+            c2.metric("アクティブ人数", f"{df_logs['GitHub_ID'].nunique()} 名")
+            st.dataframe(df_logs.iloc[::-1], use_container_width=True, hide_index=True)
+            csv_bytes = df_logs.to_csv(index=False).encode("utf-8-sig")
+            st.download_button("📥 ログをCSVでダウンロード", csv_bytes, "nisa_navi_logs.csv", "text/csv")
+        else:
+            st.info("まだログはありません。")
 
 if is_admin:
     with st.expander("🛠️ 【作成者専用】アクセス解析・メンテナンス管理", expanded=False):
