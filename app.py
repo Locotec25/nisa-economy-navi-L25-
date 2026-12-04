@@ -266,10 +266,15 @@ with tab1:
         - **国・地域の視点**：
         - **業種・企業の視点**：
         """
-        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+                models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
         for m_name in models_to_try:
             try:
-                res = client.models.generate_content 
-                    'model=m_name', 
-                    'contents=usr_prompt'
-                    
+                res = client.models.generate_content(
+                    model=m_name,
+                    contents=usr_prompt,
+                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
+                )
+                return res.text
+            except Exception:
+                continue
+
