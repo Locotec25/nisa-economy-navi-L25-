@@ -272,4 +272,4 @@ with tab1:
                 res = client.models.generate_content(
                     "model=m_name",
                     "contents=usr_prompt",
-                )
+                
