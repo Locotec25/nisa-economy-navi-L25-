@@ -138,37 +138,38 @@ tab1, tab2, tab3, tab4 = st.tabs([
     "🔍 銘柄の中身"
 ])
 
-# --- タブ1：経済ニュースと構造解説 ---
+# --- タブ1：国際情勢・経済ニュースと構造解説 ---
 with tab1:
-    st.subheader("内外主要メディアの経済・ビジネス・テック動向と銘柄への影響", "国際情勢（日米英豪加NZ・中露朝）＆ 経済・テック動向の影響解説")
+    st.subheader("国際情勢（日米英豪加NZ・中露朝）＆ 経済・テック動向の影響解説")
     
     @st.cache_data(ttl=1800)
-    def fetch_multi_media_news():
-        # Yahoo!ニュース、東洋経済、BBC、ロイターなどのRSSから最新ヘッドラインを取得するロジック
-        # (詳細は提供元コードを参照)
+    def fetch_global_and_economy_news():
+        # 国際関係（日米英豪加NZ・中露朝）と経済・ビジネス・テックを網羅するRSSリスト
         sources = [
-            ("Yahoo!ニュース(経済)", "https://yahoo.co.jp"),
-            ("Yahoo!ファイナンス", "https://yahoo.co.jp"),
-            ("東洋経済オンライン", "https://toyokeizai.net"),
-            ("BBC Business", "https://bbci.co.uk"),
-            ("BBC Technology", "https://bbci.co.uk"),
-            ("BBC UK/World", "https://bbci.co.uk"),
-            ("ロイター(経済・国際)", "https://google.com"),
-            ("日経・朝日(経済・テック)", "https://google.com")
+            ("🌐 国際(日米英豪加NZ・中露朝)", "https://google.com"),
+            ("🌐 BBC World (国際・地政学)", "https://bbci.co.uk"),
+            ("🇬🇧 BBC UK (英国・欧州情勢)", "https://bbci.co.uk"),
+            ("💼 Yahoo!ニュース(経済)", "https://yahoo.co.jp"),
+            ("💹 Yahoo!ファイナンス(市況)", "https://yahoo.co.jp"),
+            ("📰 東洋経済オンライン", "https://toyokeizai.net"),
+            ("💻 BBC Tech & Business", "https://bbci.co.uk"),
+            ("🗞️ ロイター・日経・朝日(国際/経済)", "https://google.com")
         ]
         collected = []
+        seen_titles = set()
         for source_name, url in sources:
             try:
                 feed = feedparser.parse(url)
                 for e in feed.entries[:2]:
-                    collected.append({"source": source_name, "title": e.title, "link": e.link})
+                    if e.title not in seen_titles:
+                        seen_titles.add(e.title)
+                        collected.append({"source": source_name, "title": e.title, "link": e.link})
             except Exception:
                 continue
         return collected
 
-    news_list = fetch_multi_media_news()
-    # 取得したヘッドラインの表示およびGemini APIを使った構造解説の生成処理（投資助言を含まない中立的な解説）
-    # 実装の全コードはリポジトリの該当タブをご確認ください。
+    news_list = fetch_global_and_economy_news()
+    # (中略：ニュース表示およびGemini APIを用いた構造解説の生成ロジックはフルコードを参照)
 
 
 # --- タブ2：過去パフォーマンス比較 ---
