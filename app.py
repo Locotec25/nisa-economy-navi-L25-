@@ -127,6 +127,55 @@ with tab1:
         rss_url = "https://google.com"
         feed = feedparser.parse(rss_url)
         return [{"title": e.title, "link": e.link} for e in feed.entries[:5]]
+        
+    def generate_explanation(api_key: str, headlines_text: str, details_text: str):
+        client = genai.Client(api_key=api_key)
+        sys_prompt = (
+            "あなたは金融経済の解説講師です。ニュースと銘柄の構成要素（通貨・国・企業・業種）を結びつけ、"
+            "なぜ価格に影響し得るのかを教育目的で中立的に解説してください。"
+            "「買い」「売り」「おすすめ」「投資すべき」などの投資助言・推奨表現は厳禁です。"
+        )
+        usr_prompt = (
+            f"【対象銘柄と構成】\n{details_text}\n\n"
+            f"【最新ニュース】\n{headlines_text}\n\n"
+            "重要なニュースを2つ選び、スマホで読みやすいよう以下の形式で簡潔に解説してください。\n"
+            "#### ニュース要約\n"
+            "- **関連しやすい銘柄**：\n"
+            "- **通貨・為替の視点**：\n"
+            "- **国・地域の視点**：\n"
+            "- **業種・企業の視点**："
+        )
+        last_error = ""
+        # 最新の安定モデルを順番に試す
+        for m_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest"]:
+            try:
+                res = client.models.generate_content(
+                    model=m_name,
+                    contents=usr_prompt,
+                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
+                )
+                return res.text
+            except Exception as e:
+                last_error = str(e)
+                continue
+        raise RuntimeError(f"詳細エラー: {last_error}")
+
+    if not active_api_key:
+        st.info("画面上部の「⚙️ 設定」に **Gemini APIキー** を入力すると、AIによるニュース解説が動きます。")
+    else:
+        if st.button("🤖 ニュースの影響をAIで構造解説する", type="primary", use_container_width=True):
+            with st.spinner("通貨・国・企業・業種の観点から解説を作成中..."):
+                try:
+                    headlines_str = "\n".join([f"・{n['title']}" for n in news_list])
+                    details_str = "\n".join([
+                        f"■{n}: 通貨({FUND_MASTER[n]['currency']}) / 国({FUND_MASTER[n]['countries']}) / 企業({FUND_MASTER[n]['companies']}) / 業種({FUND_MASTER[n]['sectors']})"
+                        for n in selected_names
+                    ])
+                    raw_text = generate_explanation(active_api_key, headlines_str, details_str)
+                    with st.container(border=True):
+                        st.markdown(sanitize_ai_text(raw_text))
+                except Exception as e:
+                    st.error(f"AI解説の生成中にエラーが発生しました: {e}")
 
     news_list = fetch_news()
 
