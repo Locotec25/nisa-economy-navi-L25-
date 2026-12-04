@@ -410,3 +410,97 @@ for model_name in models_to_try:
         break  # 成功したらループを抜ける
     except Exception:
         continue  # 失敗したら次の予備モデルで自動再試行
+
+import streamlit as st
+import pandas as pd
+from datetime import datetime, timezone, timedelta
+
+st.set_page_config(page_title="会員専用AIアプリ", page_icon="🔐", layout="centered")
+
+JST = timezone(timedelta(hours=9))
+ADMIN_EMAIL = st.secrets.get("ADMIN_EMAIL", "")
+ALLOWED_EMAILS = st.secrets.get("ALLOWED_EMAILS", [])
+
+# アクセスログ記録用（簡易メモリ保持）
+@st.cache_resource
+def get_logs():
+    return []
+
+logs = get_logs()
+
+def add_log(email: str, name: str, action: str):
+    now = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+    logs.append({"日時(JST)": now, "ユーザー名": name, "GitHubメール": email, "操作": action})
+
+# ==========================================
+# 1. 未ログイン時：GitHub認証画面へ誘導
+# ==========================================
+if not st.user.is_logged_in:
+    st.title("🔐 GitHubアカウント認証")
+    st.write("このアプリを利用するには、GitHubアカウント（ID・パスワード）でのログインが必要です。")
+    
+    with st.container(border=True):
+        st.caption("※ボタンを押すとGitHubの公式ログイン画面へ移動します。")
+        if st.button("🐙 GitHubのID・パスワードでログイン", type="primary", use_container_width=True):
+            st.login("github")
+    
+    st.stop()  # ログイン完了までこれより下のコードは実行しない
+
+# ==========================================
+# 2. ログイン済み：権限チェック（作成者 vs 一般利用者 vs 未許可）
+# ==========================================
+user_email = st.user.get("email", "")
+user_name = st.user.get("name", "GitHubユーザー")
+
+# 許可リスト（ALLOWED_EMAILS）が設定されている場合、リスト外のアカウントをブロック
+if ALLOWED_EMAILS and (user_email not in ALLOWED_EMAILS) and (user_email != ADMIN_EMAIL):
+    st.error("⛔ このGitHubアカウントには本アプリの利用権限がありません。")
+    st.caption(f"ログイン中のアカウント: {user_email}")
+    if st.button("別のGitHubアカウントでログインし直す"):
+        st.logout()
+    st.stop()
+
+# 初回アクセス時のログインログ記録
+if "login_recorded" not in st.session_state:
+    add_log(user_email, user_name, "GitHubログイン成功")
+    st.session_state.login_recorded = True
+
+# ==========================================
+# 3. ヘッダー表示（ログアウトボタン）
+# ==========================================
+col1, col2 = st.columns([3, 1])
+with col1:
+    role_label = "👑 作成者（管理者）" if user_email == ADMIN_EMAIL else "👤 認証済みユーザー"
+    st.caption(f"{role_label}：**{user_name}**")
+with col2:
+    if st.button("ログアウト", use_container_width=True):
+        add_log(user_email, user_name, "ログアウト")
+        st.session_state.pop("login_recorded", None)
+        st.logout()
+
+# ==========================================
+# 4. 作成者（管理者）だけに表示される管理・アクセス解析パネル
+# ==========================================
+if user_email == ADMIN_EMAIL and ADMIN_EMAIL != "":
+    with st.expander("🛠️ 【作成者専用】アクセス解析・メンテナンス管理", expanded=False):
+        st.success("作成者アカウントとして認証されています。")
+        
+        if logs:
+            df_logs = pd.DataFrame(logs)
+            m1, m2 = st.columns(2)
+            m1.metric("総アクセス・操作数", f"{len(df_logs)} 回")
+            m2.metric("ユニーク利用者数", f"{df_logs['GitHubメール'].nunique()} 名")
+            
+            st.dataframe(df_logs.iloc[::-1], use_container_width=True, hide_index=True)
+            
+            csv = df_logs.to_csv(index=False).encode("utf-8-sig")
+            st.download_button("📥 アクセス解析ログをCSV保存", csv, "github_access_logs.csv", "text/csv")
+        else:
+            st.info("まだアクセス履歴はありません。")
+
+# ------------------------------------------
+# ここから下に、メインアプリ（NISA解説やベトナム語AI）のコードを配置します
+# ------------------------------------------
+
+# メールアドレスが空の場合に備えて、GitHubのユーザーID（preferred_username）も併用する安全策
+github_id = st.user.get("preferred_username") or st.user.get("email", "")
