@@ -266,15 +266,29 @@ with tab1:
         - **国・地域の視点**：
         - **業種・企業の視点**：
         """
-                models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+                    # 1時間キャッシュ付きAI解説関数（API節約・連打対策）
+    @st.cache_data(ttl=3600, show_spinner="通貨・国・企業・業種の観点から解説を作成中...")
+    def generate_cached_explanation(headlines_text: str, details_text: str):
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        sys_prompt = """
+        あなたは金融経済の解説講師です。ニュースと銘柄の構成要素（通貨・国・企業・業種）を結びつけ、
+        なぜ価格に影響し得るのかを教育目的で中立的に解説してください。
+        「買い」「売り」「おすすめ」「投資すべき」などの投資助言・推奨表現は厳禁です。
+        """
+        usr_prompt = f"""
+        【対象銘柄と構成】\n{details_text}\n\n【最新ニュース】\n{headlines_text}\n
+        重要なニュースを2つ選び、スマホで読みやすいよう以下の形式で簡潔に解説してください。
+        #### ニュース要約
+        - **関連しやすい銘柄**：
+        - **通貨・為替の視点**：
+        - **国・地域の視点**：
+        - **業種・企業の視点**：
+        """
+        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
         for m_name in models_to_try:
             try:
-                res = client.models.generate_content(
-                    model=m_name,
-                    contents=usr_prompt,
-                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
-                )
+                res = client.models.generate_content(model=m_name, contents=usr_prompt, config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3))
                 return res.text
             except Exception:
                 continue
-
+        raise RuntimeError("AIモデルの応答を取得できませんでした。")
