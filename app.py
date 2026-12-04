@@ -3,16 +3,14 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import feedparser
-import requests
-from datetime import datetime, timezone, timedelta
 from google import genai
 from google.genai import types
 
 # ==========================================
-# 0. ページ基本設定（スマホ最適化）
+# 0. ページ基本設定（スマホ画面最適化）
 # ==========================================
 st.set_page_config(
-    page_title="NISA経済構造ナビ",
+    page_title="NISA経済構造ナビ（試作版）",
     page_icon="📘",
     layout="centered",
     initial_sidebar_state="collapsed"
@@ -28,193 +26,11 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-JST = timezone(timedelta(hours=9))
+# SecretsからAPIキーを取得（未設定の場合は画面から入力も可能）
+SECRET_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 
 # ==========================================
-# 1. Secrets読み込み
-# ==========================================
-GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
-ADMIN_ID = str(st.secrets.get("ADMIN_GITHUB_ID", "")).strip().lower()
-ADMIN_EMAIL = str(st.secrets.get("ADMIN_EMAIL", "")).strip().lower()
-EMERGENCY_PASS = str(st.secrets.get("EMERGENCY_ADMIN_PASS", ""))
-ALLOWED_IDS = [str(x).strip().lower() for x in st.secrets.get("ALLOWED_GITHUB_IDS", [])]
-
-# GitHub OAuth設定（[auth]と[auth.github]から読み込み）
-auth_cfg = st.secrets.get("auth", {})
-gh_cfg = auth_cfg.get("github", {})
-CLIENT_ID = gh_cfg.get("client_id", "")
-CLIENT_SECRET = gh_cfg.get("client_secret", "")
-REDIRECT_URI = auth_cfg.get("redirect_uri", "")
-
-@st.cache_resource
-def get_system_state():
-    return {"logs": [], "maintenance": False}
-
-sys_state = get_system_state()
-
-def record_log(user_id: str, name: str, action: str):
-    now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
-    sys_state["logs"].append({"日時(JST)": now_str, "GitHub_ID": user_id, "表示名": name, "操作": action})
-
-if "gh_user" not in st.session_state:
-    st.session_state.gh_user = None
-
-# ==========================================
-# 2. GitHub OAuth コールバック処理（認証後の戻り受け取り）
-# ==========================================
-if "code" in st.query_params and st.session_state.gh_user is None:
-    code = st.query_params["code"]
-    try:
-        # 1. 認可コードをアクセストークンに交換
-        token_res = requests.post(
-            "https://github.com",
-            headers={"Accept": "application/json"},
-            data={
-                "client_id": CLIENT_ID,
-                "client_secret": CLIENT_SECRET,
-                "code": code,
-                "redirect_uri": REDIRECT_URI,
-            },
-            timeout=10
-        ).json()
-
-        access_token = token_res.get("access_token")
-        if access_token:
-            # 2. トークンを使ってGitHubユーザー情報を取得
-            user_res = requests.get(
-                "https://github.com",
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=10
-            ).json()
-
-            st.session_state.gh_user = {
-                "id": str(user_res.get("login", "")).strip().lower(),
-                "email": str(user_res.get("email") or "").strip().lower(),
-                "name": user_res.get("name") or user_res.get("login") or "GitHubユーザー"
-            }
-            st.query_params.clear()
-            st.rerun()
-        else:
-            st.error(f"GitHub認証トークンの取得に失敗しました: {token_res.get('error_description', '')}")
-            st.query_params.clear()
-    except Exception as e:
-        st.error(f"GitHub通信エラー: {e}")
-        st.query_params.clear()
-
-# ==========================================
-# 3. 未ログイン時：GitHubログイン画面 ＋ 緊急パスコード
-# ==========================================
-if st.session_state.gh_user is None:
-    st.title("🔐 NISA経済構造ナビ ログイン")
-    st.caption("経済ニュースとNISA銘柄（通貨・国・企業・業種）のつながりを学ぶ解説専用ツール")
-    
-    with st.container(border=True):
-        st.write("ご利用にはGitHubアカウントでのログインが必要です。")
-        if CLIENT_ID and REDIRECT_URI:
-            auth_url = f"https://github.com{CLIENT_ID}&redirect_uri={REDIRECT_URI}&scope=read:user%20user:email"
-            st.link_button("🐙 GitHubでログインする", auth_url, type="primary", use_container_width=True)
-        else:
-            st.warning("Secrets の client_id または redirect_uri が未設定です。")
-
-    with st.expander("🛠️ 作成者用：緊急ログイン（GitHub認証トラブル時）"):
-        em_input = st.text_input("緊急パスコード", type="password")
-        if st.button("管理者として緊急ログイン"):
-            if EMERGENCY_PASS and em_input == EMERGENCY_PASS:
-                st.session_state.gh_user = {
-                    "id": ADMIN_ID or "admin_emergency",
-                    "email": ADMIN_EMAIL,
-                    "name": "作成者（緊急モード）"
-                }
-                record_log(ADMIN_ID or "emergency_admin", "作成者(緊急)", "緊急パスコードログイン")
-                st.rerun()
-            else:
-                st.error("パスコードが一致しません。")
-    st.stop()
-
-# ==========================================
-# 4. ログイン後の権限判定 ＆ ヘッダー
-# ==========================================
-current_id = st.session_state.gh_user["id"]
-current_email = st.session_state.gh_user["email"]
-display_name = st.session_state.gh_user["name"]
-
-is_admin = (
-    (ADMIN_ID != "" and current_id == ADMIN_ID) or
-    (ADMIN_EMAIL != "" and current_email == ADMIN_EMAIL) or
-    (display_name == "作成者（緊急モード）")
-)
-
-if not is_admin:
-    if ALLOWED_IDS and (current_id not in ALLOWED_IDS):
-        st.error("⛔ このGitHubアカウントには利用権限がありません。")
-        st.info(f"認識されたあなたのGitHub ID: `{current_id}`\n\n管理者にこのIDを伝えて許可リストへ追加してもらってください。")
-        if st.button("ログアウトして別アカウントで入り直す"):
-            st.session_state.gh_user = None
-            st.rerun()
-        st.stop()
-
-if "login_logged" not in st.session_state:
-    record_log(current_id, display_name, "ログイン成功")
-    st.session_state.login_logged = True
-
-col_h1, col_h2 = st.columns([3, 1])
-with col_h1:
-    role_badge = "👑 作成者（管理者）" if is_admin else "👤 認証ユーザー"
-    st.caption(f"{role_badge}：**{display_name}** (`{current_id}`)")
-with col_h2:
-    if st.button("ログアウト", use_container_width=True):
-        record_log(current_id, display_name, "ログアウト")
-        st.session_state.gh_user = None
-        st.session_state.pop("login_logged", None)
-        st.rerun()
-
-if is_admin:
-    with st.expander("🛠️ 【作成者専用】アクセス解析・メンテナンス管理", expanded=False):
-        st.success(f"作成者として認証中（認識ID: `{current_id}`）")
-        maint = st.toggle("AIニュース解説を一時停止（メンテナンス表示にする）", value=sys_state["maintenance"])
-        if maint != sys_state["maintenance"]:
-            sys_state["maintenance"] = maint
-            record_log(current_id, display_name, f"メンテナンスモード変更: {maint}")
-            st.rerun()
-
-        st.markdown("**📊 アクセス解析ログ**")
-        if sys_state["logs"]:
-            df_logs = pd.DataFrame(sys_state["logs"])
-            c1, c2 = st.columns(2)
-            c1.metric("総アクション数", f"{len(df_logs)} 回")
-            c2.metric("アクティブ人数", f"{df_logs['GitHub_ID'].nunique()} 名")
-            st.dataframe(df_logs.iloc[::-1], use_container_width=True, hide_index=True)
-            csv_bytes = df_logs.to_csv(index=False).encode("utf-8-sig")
-            st.download_button("📥 ログをCSVでダウンロード", csv_bytes, "nisa_navi_logs.csv", "text/csv")
-        else:
-            st.info("まだログはありません。")
-
-if is_admin:
-    with st.expander("🛠️ 【作成者専用】アクセス解析・メンテナンス管理", expanded=False):
-        st.success(f"作成者として認証中（認識ID: `{current_id}` / メール: `{current_email}`）")
-        
-        # メンテナンスモード切替スイッチ
-        maint = st.toggle("AIニュース解説を一時停止（メンテナンス表示にする）", value=sys_state["maintenance"])
-        if maint != sys_state["maintenance"]:
-            sys_state["maintenance"] = maint
-            record_log(current_id, display_name, f"メンテナンスモード変更: {maint}")
-            st.rerun()
-
-        st.markdown("**📊 アクセス解析ログ**")
-        if sys_state["logs"]:
-            df_logs = pd.DataFrame(sys_state["logs"])
-            c1, c2 = st.columns(2)
-            c1.metric("総アクション数", f"{len(df_logs)} 回")
-            c2.metric("アクティブ人数", f"{df_logs['GitHub_ID'].nunique()} 名")
-            st.dataframe(df_logs.iloc[::-1], use_container_width=True, hide_index=True)
-            
-            csv_bytes = df_logs.to_csv(index=False).encode("utf-8-sig")
-            st.download_button("📥 ログをCSVでダウンロード", csv_bytes, "nisa_navi_logs.csv", "text/csv")
-        else:
-            st.info("まだログはありません。")
-
-# ==========================================
-# 4. メインアプリ：NISA経済構造ナビ
+# 1. ヘッダー ＆ マスターデータ定義
 # ==========================================
 st.title("📘 NISA経済構造ナビ")
 st.caption("経済ニュースとNISA銘柄（通貨・国・企業・業種）のつながりを学ぶ解説専用ツール")
@@ -250,26 +66,32 @@ FUND_MASTER = {
     }
 }
 
-# 非推奨・投資助言防止の自動フィルター
+# 投資助言・推奨表現を防ぐ安全フィルター
 def sanitize_ai_text(text: str) -> str:
     ng_words = ["買い推奨", "売り推奨", "投資すべき", "購入すべき", "買い時", "売り時", "おすすめ銘柄"]
     for w in ng_words:
         text = text.replace(w, "（※市場要因の解説）")
     return text + "\n\n---\n*※本解説は経済ニュースと資産構造の一般的な関係性を整理した学習用情報であり、特定の金融商品の売買を勧める意図はありません。*"
 
-# 設定パネル
-with st.expander("⚙️ 対象銘柄・分析期間の設定（タップで開閉）", expanded=False):
+# ==========================================
+# 2. 設定パネル（銘柄・期間・APIキー）
+# ==========================================
+with st.expander("⚙️ 対象銘柄・期間・AI設定（タップで開閉）", expanded=False):
     selected_names = st.multiselect(
         "比較・解説するNISA対象クラス",
         list(FUND_MASTER.keys()),
         default=["オルカン（全世界株式：VT）", "S&P500（米国株式：VOO）", "TOPIX（日本株式：1306.T）", "米国総合債券（AGG）"]
     )
     period = st.selectbox("過去データの分析期間", ["1y", "3y", "5y"], index=2)
+    input_api_key = st.text_input("Gemini APIキー（Secrets未設定時用）", type="password", value=SECRET_API_KEY)
+
+active_api_key = input_api_key.strip()
 
 if not selected_names:
     st.warning("上の「⚙️ 設定」から1つ以上の銘柄を選択してください。")
     st.stop()
 
+# 市場データの取得（1時間キャッシュ）
 @st.cache_data(ttl=3600)
 def load_market_data(names, p):
     tickers = [FUND_MASTER[n]["ticker"] for n in names] + ["JPY=X"]
@@ -286,7 +108,9 @@ returns = df_jpy.pct_change().dropna()
 annual_returns = returns.mean() * 252 * 100
 annual_risks = returns.std() * np.sqrt(252) * 100
 
-# 4タブ構成
+# ==========================================
+# 3. スマホ向け4タブ画面
+# ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "📰 ニュース解説",
     "📊 過去推移",
@@ -311,47 +135,136 @@ with tab1:
         for item in news_list:
             st.markdown(f"・[{item['title']}]({item['link']})")
 
-    # 1時間キャッシュ付きAI解説関数（API節約・連打対策）
     @st.cache_data(ttl=3600, show_spinner="通貨・国・企業・業種の観点から解説を作成中...")
-    def generate_cached_explanation(headlines_text: str, details_text: str):
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        sys_prompt = """
-        あなたは金融経済の解説講師です。ニュースと銘柄の構成要素（通貨・国・企業・業種）を結びつけ、
-        なぜ価格に影響し得るのかを教育目的で中立的に解説してください。
-        「買い」「売り」「おすすめ」「投資すべき」などの投資助言・推奨表現は厳禁です。
-        """
-        usr_prompt = f"""
-        【対象銘柄と構成】\n{details_text}\n\n【最新ニュース】\n{headlines_text}\n
-        重要なニュースを2つ選び、スマホで読みやすいよう以下の形式で簡潔に解説してください。
-        #### ニュース要約
-        - **関連しやすい銘柄**：
-        - **通貨・為替の視点**：
-        - **国・地域の視点**：
-        - **業種・企業の視点**：
-        """
-                    # 1時間キャッシュ付きAI解説関数（API節約・連打対策）
-    @st.cache_data(ttl=3600, show_spinner="通貨・国・企業・業種の観点から解説を作成中...")
-    def generate_cached_explanation(headlines_text: str, details_text: str):
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        sys_prompt = """
-        あなたは金融経済の解説講師です。ニュースと銘柄の構成要素（通貨・国・企業・業種）を結びつけ、
-        なぜ価格に影響し得るのかを教育目的で中立的に解説してください。
-        「買い」「売り」「おすすめ」「投資すべき」などの投資助言・推奨表現は厳禁です。
-        """
-        usr_prompt = f"""
-        【対象銘柄と構成】\n{details_text}\n\n【最新ニュース】\n{headlines_text}\n
-        重要なニュースを2つ選び、スマホで読みやすいよう以下の形式で簡潔に解説してください。
-        #### ニュース要約
-        - **関連しやすい銘柄**：
-        - **通貨・為替の視点**：
-        - **国・地域の視点**：
-        - **業種・企業の視点**：
-        """
-        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
-        for m_name in models_to_try:
+    def generate_explanation(api_key: str, headlines_text: str, details_text: str):
+        client = genai.Client(api_key=api_key)
+        sys_prompt = (
+            "あなたは金融経済の解説講師です。ニュースと銘柄の構成要素（通貨・国・企業・業種）を結びつけ、"
+            "なぜ価格に影響し得るのかを教育目的で中立的に解説してください。"
+            "「買い」「売り」「おすすめ」「投資すべき」などの投資助言・推奨表現は厳禁です。"
+        )
+        usr_prompt = (
+            f"【対象銘柄と構成】\n{details_text}\n\n"
+            f"【最新ニュース】\n{headlines_text}\n\n"
+            "重要なニュースを2つ選び、スマホで読みやすいよう以下の形式で簡潔に解説してください。\n"
+            "#### ニュース要約\n"
+            "- **関連しやすい銘柄**：\n"
+            "- **通貨・為替の視点**：\n"
+            "- **国・地域の視点**：\n"
+            "- **業種・企業の視点**："
+        )
+        for m_name in ["gemini-2.5-flash", "gemini-2.0-flash"]:
             try:
-                res = client.models.generate_content(model=m_name, contents=usr_prompt, config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3))
+                res = client.models.generate_content(
+                    model=m_name,
+                    contents=usr_prompt,
+                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
+                )
                 return res.text
             except Exception:
                 continue
-        raise RuntimeError("AIモデルの応答を取得できませんでした。")
+        raise RuntimeError("AI応答を取得できませんでした。")
+
+    if not active_api_key:
+        st.info("画面上部の「⚙️ 設定」に **Gemini APIキー** を入力すると、AIによるニュース解説が動きます。")
+    else:
+        if st.button("🤖 ニュースの影響をAIで構造解説する", type="primary", use_container_width=True):
+            try:
+                headlines_str = "\n".join([f"・{n['title']}" for n in news_list])
+                details_str = "\n".join([
+                    f"■{n}: 通貨({FUND_MASTER[n]['currency']}) / 国({FUND_MASTER[n]['countries']}) / 企業({FUND_MASTER[n]['companies']}) / 業種({FUND_MASTER[n]['sectors']})"
+                    for n in selected_names
+                ])
+                raw_text = generate_explanation(active_api_key, headlines_str, details_str)
+                with st.container(border=True):
+                    st.markdown(sanitize_ai_text(raw_text))
+            except Exception as e:
+                st.error(f"AI解説の生成中にエラーが発生しました: {e}")
+
+# --- タブ2：過去パフォーマンス比較 ---
+with tab2:
+    st.subheader("円建て換算の過去推移（開始=1万円）")
+    st.line_chart(df_jpy, height=280)
+    
+    st.markdown("**年率リターンと価格変動幅（リスク）**")
+    summary = pd.DataFrame({
+        "年率リターン": annual_returns.map(lambda x: f"{x:+.1f}%"),
+        "変動幅(リスク)": annual_risks.map(lambda x: f"{x:.1f}%"),
+        "効率性": ((returns.mean() * 252) / (returns.std() * np.sqrt(252))).map(lambda x: f"{x:.2f}")
+    })
+    st.dataframe(summary, use_container_width=True)
+
+# --- タブ3：リスク考慮型 3シナリオ積立計算 ---
+with tab3:
+    st.subheader("リスク考慮型 積立シミュレーション")
+    with st.container(border=True):
+        sim_fund = st.selectbox("参考にする銘柄", selected_names)
+        p_rate = float(annual_returns[sim_fund])
+        p_risk = float(annual_risks[sim_fund])
+        
+        use_past = st.checkbox(f"実績値を使用（年率 {p_rate:.1f}% / 変動幅 {p_risk:.1f}%）", value=True)
+        if use_past:
+            rate = max(-5.0, min(15.0, p_rate))
+            risk = p_risk
+        else:
+            rate = st.slider("想定年率リターン（%）", 0.0, 12.0, 5.0, 0.5)
+            risk = st.slider("想定変動幅・リスク（%）", 1.0, 30.0, 15.0, 1.0)
+
+        col_s1, col_s2 = st.columns(2)
+        with col_s1:
+            monthly_amount = st.number_input("毎月積立（万円）", min_value=1, max_value=30, value=5)
+        with col_s2:
+            years = st.number_input("積立期間（年）", min_value=5, max_value=35, value=20)
+
+    np.random.seed(42)
+    n_sim, months, dt = 1000, years * 12, 1 / 12
+    z = np.random.normal(0, 1, size=(n_sim, months))
+    m_ret = np.exp(((rate / 100) - 0.5 * (risk / 100)**2) * dt + (risk / 100) * np.sqrt(dt) * z)
+
+    paths = np.zeros((n_sim, months))
+    prin_path = np.zeros(months)
+    cur_p = 0.0
+    for m in range(months):
+        add = monthly_amount if cur_p + monthly_amount <= 1800 else max(0.0, 1800.0 - cur_p)
+        cur_p += add
+        prin_path[m] = cur_p
+        paths[:, m] = ((paths[:, m - 1] if m > 0 else np.zeros(n_sim)) + add) * m_ret[:, m]
+
+    y_idx = [y * 12 - 1 for y in range(1, years + 1)]
+    y_assets = paths[:, y_idx]
+    opt = np.percentile(y_assets, 90, axis=0)
+    std = np.percentile(y_assets, 50, axis=0)
+    pes = np.percentile(y_assets, 10, axis=0)
+    prins = prin_path[y_idx]
+
+    r1c1, r1c2 = st.columns(2)
+    r1c1.metric("投資元本累計", f"{prins[-1]:,.0f} 万円")
+    r1c2.metric("標準（中央値）", f"{std[-1]:,.0f} 万円", f"{std[-1]-prins[-1]:+,.0f}万円")
+
+    r2c1, r2c2 = st.columns(2)
+    r2c1.metric("楽観（上位10%）", f"{opt[-1]:,.0f} 万円")
+    r2c2.metric("悲観（下位10%）", f"{pes[-1]:,.0f} 万円")
+
+    chart_df = pd.DataFrame({
+        "楽観(上位10%)": np.round(opt, 0),
+        "標準(中央値)": np.round(std, 0),
+        "悲観(下位10%)": np.round(pes, 0),
+        "投資元本": np.round(prins, 0)
+    }, index=[f"{y}年" for y in range(1, years + 1)])
+    st.line_chart(chart_df, height=260)
+
+# --- タブ4：銘柄の中身（通貨・国・企業・業種） ---
+with tab4:
+    st.subheader("銘柄の構成要素（通貨・国・企業・業種）")
+    for name in selected_names:
+        info = FUND_MASTER[name]
+        with st.container(border=True):
+            st.markdown(f"**📘 {name}**")
+            st.markdown(f"- **通貨**：{info['currency']}")
+            st.markdown(f"- **対象国**：{info['countries']}")
+            st.markdown(f"- **代表企業**：{info['companies']}")
+            st.markdown(f"- **主要業種**：{info['sectors']}")
+
+st.divider()
+st.caption("【免責事項】本アプリは金融・経済の仕組みを学ぶための解説・シミュレーションツールであり、特定の金融商品の売買・投資助言を行うものではありません。最終的な判断はご自身の責任で行ってください。")
+
