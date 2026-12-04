@@ -273,4 +273,3 @@ with tab1:
                     'model=m_name', 
                     'contents=usr_prompt'
                     )
-                
