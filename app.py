@@ -217,7 +217,7 @@ with tab1:
     if not active_api_key:
         st.info("画面上部の「⚙️ 設定」に **Gemini APIキー** を入力すると、AIによるニュース解説が動きます。")
     else:
-        if st.button("🤖 ニュースの影響をAIで構造解説する", type="primary", width="stretch"):
+       if st.button("🤖 ニュースの影響をAIで構造解説する", type="primary"):
             try:
                 headlines_str = "\n".join([f"・{n['title']}" for n in news_list])
                 details_str = "\n".join([
