@@ -270,5 +270,6 @@ with tab1:
         for m_name in models_to_try:
             try:
                 res = client.models.generate_content(
-                    model=m_name,
-                    contents=usr_prompt,
+                    "model=m_name",
+                    "contents=usr_prompt",
+                )
