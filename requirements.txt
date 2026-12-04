@@ -4,3 +4,4 @@ pandas
 numpy
 feedparser
 google-genai
+
