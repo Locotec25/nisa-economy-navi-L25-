@@ -91,19 +91,39 @@ if not selected_names:
     st.warning("上の「⚙️ 設定」から1つ以上の銘柄を選択してください。")
     st.stop()
 
-# 市場データの取得（1時間キャッシュ）
+# 市場データの取得（1時間キャッシュ・データ欠損ガード付き）
 @st.cache_data(ttl=3600)
 def load_market_data(names, p):
     tickers = [FUND_MASTER[n]["ticker"] for n in names] + ["JPY=X"]
-    raw = yf.download(tickers, period=p)["Close"].ffill().dropna()
+    raw = yf.download(tickers, period=p, progress=False)["Close"]
+    
+    # 1銘柄のみ選択された場合にSeriesになるのを防ぐ
+    if isinstance(raw, pd.Series):
+        raw = raw.to_frame()
+        
+    raw = raw.ffill().bfill()
     df = pd.DataFrame(index=raw.index)
+    
     for n in names:
         tk = FUND_MASTER[n]["ticker"]
-        s = raw[tk] * raw["JPY=X"] if not tk.endswith(".T") else raw[tk]
-        df[n] = (s / s.iloc[0]) * 10000
-    return df
+        if tk not in raw.columns or raw[tk].dropna().empty:
+            continue
+        if not tk.endswith(".T") and "JPY=X" in raw.columns:
+            s = (raw[tk] * raw["JPY=X"]).dropna()
+        else:
+            s = raw[tk].dropna()
+            
+        if len(s) > 0 and s.iloc[0] != 0:
+            df[n] = (s / s.iloc[0]) * 10000
+            
+    return df.dropna()
 
 df_jpy = load_market_data(selected_names, period)
+
+if df_jpy.empty or len(df_jpy) < 2:
+    st.warning("⏳ 市場データ（Yahoo Finance）の取得が一時的に混み合っています。数秒おいてページを再読み込み（リロード）してください。")
+    st.stop()
+
 returns = df_jpy.pct_change().dropna()
 annual_returns = returns.mean() * 252 * 100
 annual_risks = returns.std() * np.sqrt(252) * 100
